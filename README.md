@@ -117,6 +117,56 @@ filler-cli analyze --format json speech.wav
 }
 ```
 
+### doctor
+
+```
+filler-cli doctor [flags] <audio-file>
+```
+
+Checks a recording before sending it, and reports the conditions that make
+AmiVoice return an empty result: a silent first channel, a header that
+contradicts the samples, a level below the 16-bit guideline, clipping, and
+audio without speech. It never calls the API and needs no key.
+
+**Supported input:** WAV (RIFF/WAVE), or headerless 16-bit PCM with `--pcm`.
+
+**Flags:**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--pcm` | `false` | Treat the file as headerless 16-bit PCM |
+| `--sample-rate` | *(header, or `16000` for `--pcm`)* | Sample rate in Hz. For a WAV file it is compared with the header and a mismatch is reported |
+| `--channels` | `1` | Channel count for `--pcm` |
+| `--bits` | `16` | Bits per sample for `--pcm` |
+
+**Example:**
+
+```bash
+filler-cli doctor speech.wav
+```
+
+```
+# Recording Doctor: speech.wav
+
+Format: WAV, 16000 Hz, 16-bit, mono
+Duration: 2.00 s
+Peak: 4095 / 32767
+RMS: -21.1 dBFS
+Clipping: 0.00%
+Speech-like: 100.0% of frames
+
+Findings: none
+
+Result: usable
+```
+
+Exit status is `0` when the recording is usable and `1` when any finding is
+raised, so the command can gate a recording in a script. The findings are
+`CHANNEL_SILENT`, `SAMPLE_RATE_MISMATCH`, `DATA_TRUNCATED`, `FORMAT_UNSUPPORTED`,
+`CHANNELS_UNSUPPORTED`, `BLOCK_ALIGN_MISMATCH`, `DATA_SIZE_UNKNOWN`,
+`LOW_LEVEL`, `CLIPPING`, and `NO_SPEECH`; `error` findings decide `retake` and
+`warning` findings decide `caution`.
+
 ### coach
 
 ```
