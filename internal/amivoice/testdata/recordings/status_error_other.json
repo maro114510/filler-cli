@@ -1,0 +1,8 @@
+{
+  "status": "error",
+  "audio_md5": "40f59fe5fc7745c33b33af44be43f6ad",
+  "audio_size": 306980,
+  "service_id": "example",
+  "session_id": "017c25ec12c00a304474a999",
+  "error_message": "ERROR: Failed to transcribe in recognition process - amineth_result=0, amineth_code='^', amineth_message='request too large'"
+}

@@ -1,0 +1,66 @@
+{
+  "audio_md5": "40f59fe5fc7745c33b33af44be43f6ad",
+  "audio_size": 306980,
+  "results": {
+    "code": "",
+    "message": "",
+    "segments": [
+      {
+        "code": "",
+        "message": "",
+        "results": [
+          {
+            "confidence": 1.0,
+            "endtime": 8778,
+            "rulename": "",
+            "starttime": 250,
+            "tags": [],
+            "text": "えーと今日は",
+            "tokens": [
+              {
+                "confidence": 0.95,
+                "endtime": 800,
+                "spoken": "えーと",
+                "starttime": 100,
+                "written": "%えーと%"
+              },
+              {
+                "confidence": 0.99,
+                "endtime": 1500,
+                "spoken": "きょうは",
+                "starttime": 900,
+                "written": "今日は"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "",
+        "message": "",
+        "results": [
+          {
+            "confidence": 1.0,
+            "endtime": 21778,
+            "rulename": "",
+            "starttime": 20000,
+            "tags": [],
+            "text": "よろしくお願いします",
+            "tokens": [
+              {
+                "confidence": 1.0,
+                "endtime": 21778,
+                "spoken": "よろしくおねがいします",
+                "starttime": 20000,
+                "written": "よろしくお願いします"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "text": "えーと今日はよろしくお願いします",
+  "utteranceid": "20261204/06/017c25ec12c00a304474a999_20261204_112436[nolog]",
+  "status": "completed"
+}
