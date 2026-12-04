@@ -30,6 +30,10 @@ The CLI resolves your key in this order:
 2. **`AMIVOICE_SERVICE_ID` + `AMIVOICE_SERVICE_PASSWORD`** — issues a one-time key valid for 2 hours (useful for CI)
 3. **Interactive prompt** — prompted once, cached in `~/.config/filler-cli/credentials.json` for 2 hours
 
+### Audio retention
+
+Requests go to AmiVoice's log-opt-out endpoint (`/v1/nolog/recognize`) by default, so the service is not given the audio to keep for accuracy improvement. A file larger than the 16,777,215-byte synchronous limit is rejected before anything is sent.
+
 ### LLM API key (`coach` only)
 
 Set `LLM_API_KEY` to an [Anthropic API key](https://console.anthropic.com/).
