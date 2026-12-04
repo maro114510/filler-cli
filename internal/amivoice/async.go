@@ -212,8 +212,8 @@ func (c *AsyncClient) Status(sessionID string) (*AsyncState, error) {
 // status is Status under a caller-supplied deadline, so Wait can bound a poll
 // by the time it has left rather than by the status budget alone.
 func (c *AsyncClient) status(ctx context.Context, sessionID string) (*AsyncState, error) {
-	if sessionID == "" {
-		return nil, errors.New("amivoice: empty session id")
+	if !validSessionID(sessionID) {
+		return nil, fmt.Errorf("amivoice: invalid session id %q", sessionID)
 	}
 
 	req, err := http.NewRequestWithContext(
@@ -347,6 +347,15 @@ func (c *AsyncClient) do(ctx context.Context, req *http.Request) ([]byte, error)
 var errNotFound = errors.New("amivoice: not found")
 
 var aminethCodeRe = regexp.MustCompile(`amineth_code='([^']*)'`)
+
+// sessionIDRe bounds the session id to the characters AmiVoice issues. The id
+// becomes part of the request path, so anything else is refused before a
+// request is built rather than escaped and hoped for.
+var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func validSessionID(sessionID string) bool {
+	return sessionIDRe.MatchString(sessionID)
+}
 
 // asyncJobError turns the job's error message into the same classification the
 // synchronous path uses: code 'o' is a rejection the caller must not retry,

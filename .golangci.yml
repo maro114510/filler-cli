@@ -15,6 +15,7 @@ linters:
       excludes:
         - G304  # file open from user-supplied path is intentional (audioPath in Send())
         - G703  # output path from CLI flags is user-supplied by design (--output flag)
+        - G704  # the request URL is the fixed AmiVoice origin plus a vetted session id (async.go)
     exhaustive:
       default-signifies-exhaustive: true
     errcheck:

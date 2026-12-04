@@ -404,6 +404,18 @@ func TestStatus_ErrorWithOtherCodeIsAPIError(t *testing.T) {
 	}
 }
 
+func TestStatus_RejectsMalformedSessionID(t *testing.T) {
+	c, _ := newAsyncTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("no request expected for a malformed session id")
+	})
+
+	for _, id := range []string{"", "../../v1/recognize", "abc def", "a/b"} {
+		if _, err := c.Status(id); err == nil {
+			t.Errorf("Status(%q): expected an error, got nil", id)
+		}
+	}
+}
+
 func TestStatus_ExpiredResultIsNotFound(t *testing.T) {
 	c, _ := newAsyncTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
