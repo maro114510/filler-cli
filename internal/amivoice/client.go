@@ -3,6 +3,7 @@ package amivoice
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -21,6 +22,31 @@ var supportedExtensions = map[string]bool{
 	".mp3": true,
 }
 
+// LogRetention declares whether AmiVoice may keep the submitted audio.
+// The zero value sends nothing that may be retained.
+type LogRetention int
+
+const (
+	// LogRetentionNone sends the audio to the log-opt-out endpoint.
+	LogRetentionNone LogRetention = iota
+	// LogRetentionKeep sends the audio to the endpoint that retains it.
+	LogRetentionKeep
+)
+
+// ErrNoSpeech reports that AmiVoice accepted the audio but detected no speech.
+var ErrNoSpeech = errors.New("amivoice: no speech detected")
+
+// APIError reports an application-level failure code returned by AmiVoice
+// with an HTTP 200 response.
+type APIError struct {
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("amivoice: %s: %s", e.Code, e.Message)
+}
+
 // Options controls the recognition parameters sent to the AmiVoice API.
 type Options struct {
 	// GrammarFileNames specifies the engine name (e.g. "-a-general").
@@ -28,6 +54,8 @@ type Options struct {
 	GrammarFileNames string
 	// KeepFillerToken enables filler token output when set to 1.
 	KeepFillerToken int // 0 or 1
+	// LogRetention selects the endpoint; LogRetentionNone is the default.
+	LogRetention LogRetention
 }
 
 // Token represents a single morpheme returned by the AmiVoice API.
@@ -51,6 +79,10 @@ type Response struct {
 	// Text is the concatenation of all Result.Text values.
 	Text    string
 	Results []Result
+	// Code is AmiVoice's result code: empty on success, "o" when no speech was found.
+	Code string
+	// Message is the statement that accompanies Code.
+	Message string
 }
 
 // Client sends audio to the AmiVoice synchronous HTTP API.
