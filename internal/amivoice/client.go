@@ -92,10 +92,6 @@ type Response struct {
 	// Text is the concatenation of all Result.Text values.
 	Text    string
 	Results []Result
-	// Code is AmiVoice's result code: empty on success, "o" when no speech was found.
-	Code string
-	// Message is the statement that accompanies Code.
-	Message string
 }
 
 // Client sends audio to the AmiVoice synchronous HTTP API.
@@ -258,8 +254,6 @@ func parseResponse(body []byte) (*Response, error) {
 	out := &Response{
 		Text:    raw.Text,
 		Results: make([]Result, len(raw.Results)),
-		Code:    raw.Code,
-		Message: raw.Message,
 	}
 	for i, r := range raw.Results {
 		tokens := make([]Token, len(r.Tokens))
