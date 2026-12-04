@@ -1,6 +1,7 @@
 package amivoice
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,19 +70,31 @@ type StateStep struct {
 
 // AsyncClient submits audio to the AmiVoice asynchronous HTTP interface (v2).
 type AsyncClient struct {
-	apiKey     string
-	endpoint   string
-	httpClient *http.Client
+	apiKey   string
+	endpoint string
+	// statusTimeout bounds one status read. It is short because a poll that
+	// hangs is retried, and a separate budget keeps a large upload alive.
+	statusTimeout time.Duration
+	// uploadTimeout bounds one submission, which may carry up to 2 GiB.
+	uploadTimeout time.Duration
+	httpClient    *http.Client
 }
+
+const (
+	defaultAsyncStatusTimeout = 60 * time.Second
+	defaultAsyncUploadTimeout = 30 * time.Minute
+)
 
 // NewAsync returns a client for the asynchronous interface.
 func NewAsync(apiKey string) *AsyncClient {
 	return &AsyncClient{
-		apiKey:   apiKey,
-		endpoint: defaultAsyncBaseURL,
-		httpClient: &http.Client{
-			Timeout: defaultTimeout,
-		},
+		apiKey:        apiKey,
+		endpoint:      defaultAsyncBaseURL,
+		statusTimeout: defaultAsyncStatusTimeout,
+		uploadTimeout: defaultAsyncUploadTimeout,
+		// No whole-request timeout: it would also cap the upload, and the
+		// per-phase budgets above are what each phase actually needs.
+		httpClient: &http.Client{},
 	}
 }
 
@@ -149,7 +162,10 @@ func (c *AsyncClient) Submit(audioPath string, opts Options) (string, error) {
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 
-	body, err := c.do(req)
+	ctx, cancel := context.WithTimeout(context.Background(), c.uploadTimeout)
+	defer cancel()
+
+	body, err := c.do(ctx, req)
 	if err != nil {
 		return "", err
 	}
@@ -188,11 +204,20 @@ func writeAsyncParts(mw *multipart.Writer, audio io.Reader, audioName, apiKey, d
 // Status fetches one snapshot of the job. It returns a Response only once the
 // job completes, and an error once it has failed.
 func (c *AsyncClient) Status(sessionID string) (*AsyncState, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.statusTimeout)
+	defer cancel()
+	return c.status(ctx, sessionID)
+}
+
+// status is Status under a caller-supplied deadline, so Wait can bound a poll
+// by the time it has left rather than by the status budget alone.
+func (c *AsyncClient) status(ctx context.Context, sessionID string) (*AsyncState, error) {
 	if sessionID == "" {
 		return nil, errors.New("amivoice: empty session id")
 	}
 
-	req, err := http.NewRequest(
+	req, err := http.NewRequestWithContext(
+		ctx,
 		http.MethodGet,
 		c.endpoint+asyncPathRecognitions+"/"+url.PathEscape(sessionID),
 		nil)
@@ -203,7 +228,7 @@ func (c *AsyncClient) Status(sessionID string) (*AsyncState, error) {
 	// string is not an option, so the key never lands in a server log.
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
-	body, err := c.do(req)
+	body, err := c.do(ctx, req)
 	if err != nil {
 		if errors.Is(err, errNotFound) {
 			return nil, fmt.Errorf("%w: %s", ErrResultNotFound, body)
@@ -253,10 +278,26 @@ func (c *AsyncClient) Wait(sessionID string, pollInterval, timeout time.Duration
 		last  AsyncStatus
 	)
 	for {
-		state, err := c.Status(sessionID)
+		remaining := timeout - time.Since(start)
+		if remaining <= 0 {
+			return nil, steps, timeoutError(last, start)
+		}
+
+		// Bound this poll by the time left, so a slow status read cannot push
+		// the whole wait past the caller's deadline.
+		budget := min(remaining, c.statusTimeout)
+		boundedByWait := remaining <= c.statusTimeout
+		pollCtx, cancel := context.WithTimeout(context.Background(), budget)
+		state, err := c.status(pollCtx, sessionID)
+		timedOut := boundedByWait && errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		cancel()
 		if err != nil {
+			if timedOut {
+				return nil, steps, fmt.Errorf("%w: %v", ErrAsyncTimeout, err)
+			}
 			return nil, steps, err
 		}
+
 		if state.Status != last {
 			steps = append(steps, StateStep{Status: state.Status, Elapsed: time.Since(start)})
 			last = state.Status
@@ -264,17 +305,25 @@ func (c *AsyncClient) Wait(sessionID string, pollInterval, timeout time.Duration
 		if state.Status == StatusCompleted {
 			return state.Response, steps, nil
 		}
-		if time.Since(start)+pollInterval > timeout {
-			return nil, steps, fmt.Errorf("%w: still %s after %s",
-				ErrAsyncTimeout, last, time.Since(start).Round(time.Millisecond))
+
+		// Sleep only what is left, so a poll interval longer than the timeout
+		// still uses the whole window before giving up.
+		if remaining = timeout - time.Since(start); remaining <= 0 {
+			return nil, steps, timeoutError(last, start)
 		}
-		time.Sleep(pollInterval)
+		time.Sleep(min(pollInterval, remaining))
 	}
 }
 
-// do sends the request and returns the body, turning a transport failure, a
-// non-2xx status, or an unreadable body into an error.
-func (c *AsyncClient) do(req *http.Request) ([]byte, error) {
+func timeoutError(last AsyncStatus, start time.Time) error {
+	return fmt.Errorf("%w: still %s after %s",
+		ErrAsyncTimeout, last, time.Since(start).Round(time.Millisecond))
+}
+
+// do sends the request under ctx and returns the body, turning a transport
+// failure, a non-2xx status, or an unreadable body into an error.
+func (c *AsyncClient) do(ctx context.Context, req *http.Request) ([]byte, error) {
+	req = req.WithContext(ctx)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("amivoice: do request: %w", err)

@@ -22,9 +22,11 @@ func newAsyncTestClient(t *testing.T, handler http.HandlerFunc) (*AsyncClient, *
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	c := &AsyncClient{
-		apiKey:     "test-api-key",
-		endpoint:   ts.URL,
-		httpClient: ts.Client(),
+		apiKey:        "test-api-key",
+		endpoint:      ts.URL,
+		statusTimeout: defaultAsyncStatusTimeout,
+		uploadTimeout: defaultAsyncUploadTimeout,
+		httpClient:    ts.Client(),
 	}
 	return c, ts
 }
@@ -91,8 +93,8 @@ func TestNewAsync_Defaults(t *testing.T) {
 	if c.endpoint != defaultAsyncBaseURL {
 		t.Errorf("endpoint = %q, want %q", c.endpoint, defaultAsyncBaseURL)
 	}
-	if c.httpClient.Timeout <= 0 {
-		t.Errorf("httpClient.Timeout = %v, want > 0", c.httpClient.Timeout)
+	if c.statusTimeout <= 0 || c.uploadTimeout <= 0 {
+		t.Errorf("budgets = status %v, upload %v, want both positive", c.statusTimeout, c.uploadTimeout)
 	}
 }
 
@@ -475,5 +477,83 @@ func TestWait_ErrorStatusIsReturned(t *testing.T) {
 	_, _, err := c.Wait("017c25ec12c00a304474a999", time.Millisecond, 5*time.Second)
 	if !errors.Is(err, ErrNoSpeech) {
 		t.Errorf("error = %v, want ErrNoSpeech", err)
+	}
+}
+
+// A poll interval longer than the timeout must still spend the whole window
+// before giving up, rather than expiring on the first queued answer.
+func TestWait_UsesTheWholeTimeoutWithALongInterval(t *testing.T) {
+	c, _ := newAsyncTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(recording(t, "status_queued.json"))
+	})
+
+	start := time.Now()
+	_, _, err := c.Wait("017c25ec12c00a304474a999", time.Hour, 80*time.Millisecond)
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, ErrAsyncTimeout) {
+		t.Fatalf("error = %v, want ErrAsyncTimeout", err)
+	}
+	if elapsed < 60*time.Millisecond {
+		t.Errorf("gave up after %v, want it to wait the requested 80ms", elapsed)
+	}
+}
+
+// A status read that hangs must be cut off by the wait's remaining time, not
+// by the longer status budget.
+func TestWait_BoundsEachPollByRemainingTime(t *testing.T) {
+	c, _ := newAsyncTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		_, _ = w.Write(recording(t, "status_processing.json"))
+	})
+
+	start := time.Now()
+	_, _, err := c.Wait("017c25ec12c00a304474a999", time.Millisecond, 100*time.Millisecond)
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, ErrAsyncTimeout) {
+		t.Fatalf("error = %v, want ErrAsyncTimeout", err)
+	}
+	if elapsed > time.Second {
+		t.Errorf("Wait took %v, want it bounded by its 100ms timeout", elapsed)
+	}
+}
+
+// --- upload budget ---
+
+// The upload must not inherit the short status budget: a long recording takes
+// far longer to send than a status read takes to answer.
+func TestSubmit_HasItsOwnUploadBudget(t *testing.T) {
+	c, _ := newAsyncTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write(recording(t, "submit_ok.json"))
+	})
+	c.uploadTimeout = time.Second
+	c.statusTimeout = 5 * time.Millisecond
+
+	if _, err := c.Submit(writeTempAudio(t, ".wav"), Options{GrammarFileNames: "-a-general"}); err != nil {
+		t.Fatalf("Submit: %v, want the upload to outlive the status budget", err)
+	}
+}
+
+func TestSubmit_UploadTimeoutStopsTheRequest(t *testing.T) {
+	c, _ := newAsyncTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(500 * time.Millisecond)
+		_, _ = w.Write(recording(t, "submit_ok.json"))
+	})
+	c.uploadTimeout = 20 * time.Millisecond
+
+	if _, err := c.Submit(writeTempAudio(t, ".wav"), Options{GrammarFileNames: "-a-general"}); err == nil {
+		t.Fatal("expected the upload to be stopped by its own timeout, got nil")
+	}
+}
+
+func TestNewAsync_HasNoWholeRequestTimeout(t *testing.T) {
+	c := NewAsync("test-key")
+	if c.httpClient.Timeout != 0 {
+		t.Errorf("httpClient.Timeout = %v, want 0 so each phase keeps its own budget", c.httpClient.Timeout)
+	}
+	if c.statusTimeout >= c.uploadTimeout {
+		t.Errorf("status budget %v must be shorter than upload budget %v", c.statusTimeout, c.uploadTimeout)
 	}
 }
