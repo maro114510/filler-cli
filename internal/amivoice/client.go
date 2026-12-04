@@ -3,22 +3,61 @@ package amivoice
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-const defaultEndpoint = "https://acp-api.amivoice.com/v1/recognize"
+// defaultBaseURL is the AmiVoice API origin. The path is chosen per request so
+// that log retention is decided by the caller's Options, not by a constant.
+const defaultBaseURL = "https://acp-api.amivoice.com"
+
+const (
+	syncPathLogOptOut   = "/v1/nolog/recognize"
+	syncPathLogRetained = "/v1/recognize"
+)
+
+// maxSyncAudioBytes is the audio size AmiVoice accepts in one synchronous
+// request. Longer audio must go through the asynchronous interface.
+const maxSyncAudioBytes int64 = 16_777_215
+
 const defaultTimeout = 60 * time.Second
 
 var supportedExtensions = map[string]bool{
 	".wav": true,
 	".mp3": true,
+}
+
+// LogRetention declares whether AmiVoice may keep the submitted audio.
+// The zero value sends nothing that may be retained.
+type LogRetention int
+
+const (
+	// LogRetentionNone sends the audio to the log-opt-out endpoint.
+	LogRetentionNone LogRetention = iota
+	// LogRetentionKeep sends the audio to the endpoint that retains it.
+	LogRetentionKeep
+)
+
+// ErrNoSpeech reports that AmiVoice accepted the audio but detected no speech.
+var ErrNoSpeech = errors.New("amivoice: no speech detected")
+
+// APIError reports an application-level failure code returned by AmiVoice
+// with an HTTP 200 response.
+type APIError struct {
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("amivoice: %s: %s", e.Code, e.Message)
 }
 
 // Options controls the recognition parameters sent to the AmiVoice API.
@@ -28,6 +67,8 @@ type Options struct {
 	GrammarFileNames string
 	// KeepFillerToken enables filler token output when set to 1.
 	KeepFillerToken int // 0 or 1
+	// LogRetention selects the endpoint; LogRetentionNone is the default.
+	LogRetention LogRetention
 }
 
 // Token represents a single morpheme returned by the AmiVoice API.
@@ -70,11 +111,30 @@ func maskKey(key string) string {
 func New(apiKey string) *Client {
 	return &Client{
 		apiKey:   apiKey,
-		endpoint: defaultEndpoint,
+		endpoint: defaultBaseURL,
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
 		},
 	}
+}
+
+// syncPath returns the synchronous endpoint path for the requested retention.
+func syncPath(retention LogRetention) (string, error) {
+	switch retention {
+	case LogRetentionNone:
+		return syncPathLogOptOut, nil
+	case LogRetentionKeep:
+		return syncPathLogRetained, nil
+	default:
+		return "", fmt.Errorf("amivoice: unknown log retention %d", retention)
+	}
+}
+
+// encodeParamValue percent-encodes one value of the d parameter. url.QueryEscape
+// writes a space as "+", which the API does not read as a space, so it becomes
+// %20; a literal "+" is already %2B and stays unambiguous.
+func encodeParamValue(value string) string {
+	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
 }
 
 func (c *Client) Send(audioPath string, opts Options) (*Response, error) {
@@ -83,11 +143,26 @@ func (c *Client) Send(audioPath string, opts Options) (*Response, error) {
 		return nil, fmt.Errorf("amivoice: unsupported audio format %q", ext)
 	}
 
+	path, err := syncPath(opts.LogRetention)
+	if err != nil {
+		return nil, err
+	}
+
 	f, err := os.Open(audioPath)
 	if err != nil {
 		return nil, fmt.Errorf("amivoice: %w", err)
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("amivoice: stat audio: %w", err)
+	}
+	if info.Size() > maxSyncAudioBytes {
+		return nil, fmt.Errorf(
+			"amivoice: audio is %d bytes, over the synchronous limit of %d bytes; use the asynchronous interface",
+			info.Size(), maxSyncAudioBytes)
+	}
 
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -96,7 +171,8 @@ func (c *Client) Send(audioPath string, opts Options) (*Response, error) {
 		return nil, fmt.Errorf("amivoice: write field u: %w", err)
 	}
 
-	d := fmt.Sprintf("grammarFileNames=%s keepFillerToken=%d", opts.GrammarFileNames, opts.KeepFillerToken)
+	d := fmt.Sprintf("grammarFileNames=%s keepFillerToken=%d",
+		encodeParamValue(opts.GrammarFileNames), opts.KeepFillerToken)
 	if err := w.WriteField("d", d); err != nil {
 		return nil, fmt.Errorf("amivoice: write field d: %w", err)
 	}
@@ -113,7 +189,7 @@ func (c *Client) Send(audioPath string, opts Options) (*Response, error) {
 		return nil, fmt.Errorf("amivoice: close writer: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, c.endpoint, &buf)
+	req, err := http.NewRequest(http.MethodPost, c.endpoint+path, &buf)
 	if err != nil {
 		return nil, fmt.Errorf("amivoice: new request: %w", err)
 	}
@@ -164,9 +240,15 @@ func parseResponse(body []byte) (*Response, error) {
 		return nil, fmt.Errorf("amivoice: parse response: %w", err)
 	}
 
-	// AmiVoice signals application-level errors via code != "" even on HTTP 200.
-	if raw.Code != "" {
-		return nil, fmt.Errorf("amivoice: %s: %s", raw.Code, raw.Message)
+	// AmiVoice reports application-level outcomes in code even on HTTP 200.
+	// "o" means the audio had no speech, which is a result the caller must see
+	// apart from a failed request; every other code is a failure.
+	switch raw.Code {
+	case "":
+	case "o":
+		return nil, fmt.Errorf("%w: %s", ErrNoSpeech, raw.Message)
+	default:
+		return nil, &APIError{Code: raw.Code, Message: raw.Message}
 	}
 
 	out := &Response{
